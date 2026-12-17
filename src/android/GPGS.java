@@ -619,13 +619,14 @@ public class GPGS extends CordovaPlugin {
         cordova.getThreadPool().execute(new Runnable() {
             public void run() {
                 SnapshotsClient snapshotsClient = PlayGames.getSnapshotsClient(cordova.getActivity());
-                snapshotsClient.open(snapshotName, true)
+                snapshotsClient.open(snapshotName, true, SnapshotsClient.RESOLUTION_POLICY_MOST_RECENTLY_MODIFIED)
                         .addOnSuccessListener(new OnSuccessListener<SnapshotsClient.DataOrConflict<Snapshot>>() {
                             @Override
                             public void onSuccess(SnapshotsClient.DataOrConflict<Snapshot> dataOrConflict) {
                                 if (dataOrConflict.isConflict()) {
-                                    // Handle conflict
-                                    callbackContext.error("Snapshot conflict.");
+                                    // Should not happen with an automatic policy: resolve it with the most recent copy, the next save will work
+                                    resolveWithMostRecent(snapshotsClient, dataOrConflict.getConflict());
+                                    callbackContext.error("Snapshot conflict resolved, retry.");
                                     return;
                                 }
                                 Snapshot snapshot = dataOrConflict.getData();
@@ -658,15 +659,41 @@ public class GPGS extends CordovaPlugin {
         });
     }
 
+    // Conflict helpers (0.0.8): keep the most recently modified copy of the save
+    private Snapshot mostRecentOf(SnapshotsClient.SnapshotConflict conflict) {
+        Snapshot a = conflict.getSnapshot();
+        Snapshot b = conflict.getConflictingSnapshot();
+        if (b == null) return a;
+        if (a == null) return b;
+        return b.getMetadata().getLastModifiedTimestamp() > a.getMetadata().getLastModifiedTimestamp() ? b : a;
+    }
+
+    private void resolveWithMostRecent(SnapshotsClient snapshotsClient, SnapshotsClient.SnapshotConflict conflict) {
+        try {
+            snapshotsClient.resolveConflict(conflict.getConflictId(), mostRecentOf(conflict));
+        } catch (Exception e) {
+            Log.w(TAG, "resolveConflict failed: " + e.getMessage());
+        }
+    }
+
     private void loadGameSaveAction(String snapshotName, final CallbackContext callbackContext) {
         cordova.getThreadPool().execute(new Runnable() {
             public void run() {
                 SnapshotsClient snapshotsClient = PlayGames.getSnapshotsClient(cordova.getActivity());
-                snapshotsClient.open(snapshotName, false)
+                snapshotsClient.open(snapshotName, false, SnapshotsClient.RESOLUTION_POLICY_MOST_RECENTLY_MODIFIED)
                         .continueWith(new Continuation<SnapshotsClient.DataOrConflict<Snapshot>, byte[]>() {
                             @Override
                             public byte[] then(@NonNull Task<SnapshotsClient.DataOrConflict<Snapshot>> task) throws Exception {
-                                Snapshot snapshot = task.getResult().getData();
+                                SnapshotsClient.DataOrConflict<Snapshot> dataOrConflict = task.getResult();
+                                if (dataOrConflict.isConflict()) {
+                                    // Should not happen with an automatic policy: read the most recent copy, then resolve the conflict with it
+                                    SnapshotsClient.SnapshotConflict conflict = dataOrConflict.getConflict();
+                                    Snapshot recent = mostRecentOf(conflict);
+                                    byte[] data = recent.getSnapshotContents().readFully();
+                                    resolveWithMostRecent(snapshotsClient, conflict);
+                                    return data;
+                                }
+                                Snapshot snapshot = dataOrConflict.getData();
                                 return snapshot.getSnapshotContents().readFully();
                             }
                         })
@@ -1197,7 +1224,7 @@ public class GPGS extends CordovaPlugin {
             @Override
             public void run() {
                 SnapshotsClient snapshotsClient = PlayGames.getSnapshotsClient(cordova.getActivity());
-                snapshotsClient.open(snapshotName, false)
+                snapshotsClient.open(snapshotName, false, SnapshotsClient.RESOLUTION_POLICY_MOST_RECENTLY_MODIFIED)
                         .addOnSuccessListener(new OnSuccessListener<SnapshotsClient.DataOrConflict<Snapshot>>() {
                             @Override
                             public void onSuccess(SnapshotsClient.DataOrConflict<Snapshot> dataOrConflict) {
